@@ -34,7 +34,8 @@
 - 2026-12-06：`03_split.py` 完成（加了每个品牌最多 200 个 POI 的上限），在 login node 上运行，约 1.5 分钟。
 - 2026-12-06：`04_features.py` 完成，Slurm job 408643（5 分钟，9 GB 内存）。输出 `cleaned-data/model_table.parquet`：309,265 个 POI；ID 列（PLACEKEY、group_id、naics、split、cv_fold、has_brand、brand_name、n_months）+ A 组 44 列 + B 组 41 列 + C 组 120 列。
 - 2026-12-06：创建 `enxi/.gitignore`。
-- 2026-12-06：写好 `05_xgboost.py`（XGBoost + Dummy），小样本测试通过；测试中发现 samecat 泄漏（见下），全量运行暂停。
+- 2026-12-06：写好 `05_xgboost.py`（XGBoost + Dummy），小样本测试中发现 samecat 泄漏（见下）；去掉 samecat 后重新生成特征表（job 409293），全量运行完成（job 409294），结果见实验 1。
+- 2026-12-06：在 `enxi/` 初始化 git 仓库，remote 为 github.com/enxibbh/spending-pattern-ML，首次提交 02635d2 已由 Enxi push。
 
 ## 重要发现 / 技术决策
 - 数据规模：12 个月共 4,049,398 行（每月 30 万到 35 万行），47 列，各月 schema 完全一致。一行 = 一个 POI 一个月。
@@ -97,7 +98,42 @@
 - 处理（Enxi 同意）：从 `04_features.py` 中去掉 samecat，重新生成并覆盖 `model_table.parquet`（Slurm job 409293）。C 组变为 physical、local、online 三个字段，共 90 列。
 
 ## 实验结果
-- （暂无）
+
+### 实验 1：XGBoost × A/AB/ABC + Dummy（2026-12-06，Slurm job 409294，26 分钟）
+- 目的：比较三个嵌套特征集；检查是否明显优于 baseline。
+- 设置：见下一步第 2 条（不含 samecat；C 组 90 列）。文件：`results/xgb_cv_results.csv`、`results/xgb_test_metrics.json`、`results/xgb_test_predictions.parquet`、`models/xgb_*.ubj`。
+- 三个特征集的最优参数都是 max_depth=8、min_child_weight=1（在网格边界上，但从 4 到 8 只提升约 0.003）；树的数量：A 89，AB 118，ABC 136。
+
+| 模型 | CV Macro F1 | Test Macro F1 | Test Acc | F1 722511 / 722513 / 722515 | 有品牌 / 无品牌 Macro F1 |
+|---|---|---|---|---|---|
+| Dummy most_frequent | – | 0.258 | 0.631 | 0.774 / 0 / 0 | 0.196 / 0.273 |
+| Dummy stratified | – | 0.333 | – | 0.631 / 0.178 / 0.190 | 0.309 / 0.330 |
+| XGB A (44) | 0.605 ± 0.011 | 0.598 | 0.678 | 0.792 / 0.401 / 0.601 | 0.599 / 0.543 |
+| XGB AB (85) | 0.610 ± 0.009 | 0.603 | 0.683 | 0.797 / 0.405 / 0.606 | 0.597 / 0.549 |
+| XGB ABC (175) | 0.620 ± 0.009 | 0.614 | 0.692 | 0.801 / 0.418 / 0.625 | 0.608 / 0.560 |
+
+- 发现：
+  - XGBoost 比 Dummy 高很多（Macro F1 0.60 对 0.26 和 0.33）。
+  - B、C 组各带来小幅提升（+0.005、+0.012），与 CV 的标准差（约 0.01）同量级；需要逐折做配对比较（CV 每折的分数目前没有保存）。
+  - CV 和 test 的分数接近，没有明显过拟合。
+  - 722513 最难：recall 只有 0.43，被误判为 722511 的占 34%，被误判为 722515 的占 23%。722511 的 precision 高（0.84），722515 的 recall 高（0.71）但 precision 低（0.56）。
+  - 无品牌门店比有品牌门店难（0.56 对 0.61）。
+
+### 实验 2：错误分析和特征重要性（2026-12-06，`06_analysis.py`，Slurm job 410827，8 分钟）
+- 目的：检查 B、C 组的提升是否稳定；找出哪些特征重要；理解错误来自哪里。
+- 文件：`results/xgb_cv_fold_scores.csv`、`perm_importance_blocks.csv`、`perm_importance_features.csv`、`error_by_brand.csv`、`error_by_months.csv`、`error_by_spend.csv`、`error_feature_profile.csv`；图在 `figures/confusion_matrix_xgb_ABC.png` 和 `figures/permutation_importance_blocks.png`。
+- 逐折配对比较（同样的 5 折，各特征集用自己的最优参数）：AB−A 平均 +0.0055（5 折中 5 折为正），ABC−AB 平均 +0.0099（5/5），ABC−A 平均 +0.0154（5/5，标准差 0.0025）。提升小，但稳定。
+- Permutation importance（ABC 模型，测试集 Macro F1 0.614，每次重复 5 遍）：
+  - 整组：A 组下降 0.257，C 组 0.039，B 组 0.005。
+  - 特征块：客单价 **0.227**（远高于其他）；physical cross-shopping 0.029；支付中介 0.014；线上占比 0.013；online cross-shopping 0.007；顾客频次、日内消费模式、星期几分布、本地交叉购物都 ≤0.003；体量、收入和 B 组各项约为 0。
+  - 单个特征：p25_spend_per_transaction 0.054、spend_per_transaction 0.029、c_physical_starbucks 0.007、p75 0.006、inter_square、median_spend_per_transaction、online_tx_share 等。
+  - 注意：相关的特征之间会互相替代，permutation importance 会低估它们（例如体量和顾客数）；按特征块打乱可以部分缓解这个问题。
+- `c_local_subway` 的检查：Subway 在训练集；测试集里这一列的 NaN 比例和取值在三类之间几乎一样，**不是本品牌 NaN 泄漏**。
+- 错误来源：
+  1. 客单价重叠：被判错的门店，客单价接近被预测成的那一类。例如 722511 被判成 722513 的店，p25 中位数为 $13.1（判对的 722511 为 $23.7，722513 为 $12.1）。
+  2. **标签本身可能有问题（品牌层面）**：Raising Cane's（准确率 0.005）、Krystal（0.045）、Moe's Southwest Grill（0.03）、Wienerschnitzel（0.025）在 SafeGraph 中被标为 722511（正餐），但实际上是快餐，模型预测为 722513；Sweet Frog（冻酸奶，标为 722513）被预测成 722515；Krispy Kreme（标为 722515）被预测成 722513；Giordano's 和 Kura Sushi（标为 722513，实际更像正餐）被预测成 722511。也就是说，一部分"错误"是标签不一致，而不是模型错了。
+  3. 数据量：只有 1 个月数据的店 Macro F1 为 0.48，有 10 到 12 个月的为 0.68；月消费最低的五分之一为 0.49，最高的五分之一为 0.66。
+  4. 无品牌门店 0.56，有品牌门店 0.61。
 
 ## 当前问题
 已决定（2026-12-06，Enxi）：
@@ -119,5 +155,6 @@
 
 ## 下一步
 1. 把 `splits.parquet`、`model_table.parquet` 和 samecat 泄漏的事告诉组员。
-2. XGBoost 全量运行：Slurm job 409294（在 409293 成功后自动开始），16 个 CPU，32 GB 内存，时限 4 小时。方案：A/AB/ABC 三个特征集；按类别平衡加权；用 cv_fold 做 5 折分组 CV；网格 max_depth {4,6,8} × min_child_weight {1,10}；learning_rate 0.1，subsample 和 colsample 都是 0.8；early stopping 50，最多 1000 棵树；用最优参数在整个训练集上重新训练，然后在测试集上评估一次；另加 Dummy（most_frequent、stratified）。结果写入 `results/`，模型写入 `models/`。
-3. 错误分析：混淆矩阵、有品牌和无品牌门店分开评估、特征重要性。
+2. （已完成，见实验 1）XGBoost 全量运行：Slurm job 409294，16 个 CPU，32 GB 内存，时限 4 小时。方案：A/AB/ABC 三个特征集；按类别平衡加权；用 cv_fold 做 5 折分组 CV；网格 max_depth {4,6,8} × min_child_weight {1,10}；learning_rate 0.1，subsample 和 colsample 都是 0.8；early stopping 50，最多 1000 棵树；用最优参数在整个训练集上重新训练，然后在测试集上评估一次；另加 Dummy（most_frequent、stratified）。结果写入 `results/`，模型写入 `models/`。
+3. （已完成，见实验 2）错误分析 `06_analysis.py`：(1) 用各特征集的最优参数重跑 5 折，保存每折分数，做 A/AB/ABC 的配对比较；(2) 在测试集上对 ABC 模型做 permutation importance（按特征块和单个特征，每次重复 5 遍）；(3) 按品牌、数据月数、消费体量五分位分析错误，并比较"真实类别 → 预测类别"各组的特征中位数；(4) 混淆矩阵图和特征块重要性图，存到 `figures/`（png，可以上传 git）。
+   - 小样本测试中，`c_local_subway` 和 `c_local_domino_s` 进入了单特征的前 10 名，需要在全量结果中检查是否和本品牌 NaN 有关。
