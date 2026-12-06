@@ -1,0 +1,49 @@
+# Data: licensed Dewey/SafeGraph data and anything derived from it, never commit
+*.parquet
+*.csv
+*.tsv
+*.feather
+*.arrow
+*.pkl
+*.pickle
+*.npy
+*.npz
+*.h5
+*.hdf5
+*.zip
+*.gz
+*.tar
+data/
+cleaned-data/
+dewey-downloads/
+
+# Model files
+*.joblib
+*.model
+*.ubj
+models/
+
+# Job logs and run outputs (contain printed data samples and stats)
+logs/
+audit/
+*.out
+*.err
+*.log
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+secrets*
+credentials*
+
+# Python / Jupyter
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
